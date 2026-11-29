@@ -18,6 +18,12 @@ What this machine is, before you run anything on it.
 was resolved and retired; do not write code that avoids GPU 0 or steers work to
 one card. Power limits: GPU 0 = 350 W, GPU 1 = 390 W. Do not exceed them.
 
+> **2026-11-28 (user request, AI Server 1 now runs Ubuntu 26.04): both 3090s are capped at 280 W, persistently.**
+> `/etc/systemd/system/gpu-power-cap.service` (oneshot, after `nvidia-persistenced`) runs `nvidia-smi -pm 1` and
+> `nvidia-smi -i N -pl 280` for every "RTX 3090" at boot. Why: the Corsair RM1200e must keep headroom for a third GPU.
+> The 350/390 W limits above are the old maxima; do not raise the cap by hand (a reboot sets it back to 280 W), change
+> the unit instead. Leasing there is `ops/aiserver/as1-linux/gpurun.sh` (ClashEngineering), see [docs/03](03-gpu-leasing.md).
+
 Fan and pump curves live in the **MSI BIOS → Hardware Monitor**, not in any
 Windows utility — Secure Boot plus HVCI block the drivers those tools need.
 

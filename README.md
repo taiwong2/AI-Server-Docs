@@ -60,6 +60,7 @@ attacker arms on its iGPU when the 3090s are taken (LLM mode still takes precede
 | Write a story, poem or lyrics with Gemma 4 | [Creative writing](docs/11-creative-writing.md) |
 | Use the Flash-Next LLM on AI Server 2 (Strix Halo, gufo; the dsh default), or turn it on/off (`llm-mode`) | [AI Server 2 (Strix Halo) LLM](docs/17-ai-server-2-llm.md) |
 | Use AI Server 2 (the Clash battle box: engine, league battle workers) | [AI Server 2 battle box](docs/15-ai-server-2-battle-box.md) |
+| Use the RTX 4060 Ti 16 GB on AI Server 2 (power order, driver, CUDA venv, GPU lease, measured speed, what it is good for) | [AS2 RTX 4060 Ti](docs/31-ai-server-2-rtx4060ti.md) |
 | Wake AI Server 2, see why it is (not) asleep, keep it awake | [AI Server 2 wake and power](docs/16-ai-server-2-wake-and-power.md) |
 | Train designer / BaseFinder models on Colab so the 3090s stay on the attacker | [Colab burst GPU](docs/18-colab-burst-gpu.md) |
 | Run / stop the attacker's battle simulation (WSL2 distro clash-sim) | [clash-sim WSL](docs/19-clash-sim-wsl.md) |

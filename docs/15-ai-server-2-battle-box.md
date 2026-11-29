@@ -11,6 +11,8 @@ server and is reached through ClashLink and the job queue. The same box can also
 |---|---|
 | Hardware | Minisforum MS-S1 MAX: Ryzen AI Max+ 395 (16 Zen 5 cores / 32 threads), 128 GB unified RAM (121 GB visible to Linux) |
 | OS | Ubuntu Server 26.04.1, kernel 7.0 |
+| GPU (NVIDIA, since 2026-11-28) | Gigabyte RTX 4060 Ti 16 GB at PCIe 65:00.0 (internal slot via a riser, Gen4 x8 at most), own external PSU; CUDA only through `~/venvs/cuda`, leased with `ops/strixhalo/gpurun.sh`. Everything about it: [docs/31](31-ai-server-2-rtx4060ti.md) |
+| GPU (AMD iGPU) | Radeon 8060S (gfx1151) still drives the display and the Waydroid fleet; the 4060 Ti never replaces it |
 | Reach it | `ssh ai-server-2` from the Mac (`HostName ai-server-2`, user `taiwong`, key `~/.ssh/ai-server-2`); tailnet `100.65.60.112`, LAN `192.168.10.9` (Wi-Fi) |
 | Sudo | `taiwong` has passwordless sudo |
 | Runbook (source of truth) | ClashEngineering `ops/strixhalo/README.md`: `push_from_mac.sh`, `bootstrap.sh`, `preflight.sh` |
