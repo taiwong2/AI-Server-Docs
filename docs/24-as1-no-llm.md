@@ -192,3 +192,52 @@ Anthropic `/v1/messages` and key rejection (401 without key) verified. The model
 
 Notes: a `strata launch` run (family menu models) is not used; Orca is not in the menu (docs/ORCA.md). A single-stream download from Hugging Face is capped near 2 MB/s,
 parallel range requests (`~/orca/models/pdl.py`) reach 50+ MB/s. The key was printed once in an agent transcript by mistake (CLI argument error); rotate it if that matters.
+
+## Strata on AS2's RTX 4060 Ti 16 GB (2026-11-28)
+
+User asked (11-28 22:25 CST) how Strata works on the 4060 Ti; then "try Qwen3.8-Flash-Next on Strata". Test tree on AS2:
+`~/strata-test/` (engine 0.1.65 CUDA 13 copied from AS1, which has `sm_89` in its arch list; source checkout from `~/orca/src`;
+venv `~/strata-test/venv`; isolated `XDG_DATA_HOME=~/strata-test/xdg`). Nothing system-wide changed; `strata launch` also
+writes `~/.local/state/strata/` (launch logs, last-run json). Stop with `strata launch --stop` (done).
+
+**Design answer (docs MODELS.md, DETAILS.md, QWEN36.md).** A single 16 GB card is supported (docs list 12 and 16 GB cards).
+Experts live in pinned host RAM; the card holds the dense weights, KV and an expert cache of the hottest experts ("slots"), and the
+CPU/PCIe serve the misses. There is no multi-GPU requirement. RAM is the limit, not VRAM:
+
+| model | experts in RAM (default mode) | 16 GB card |
+| --- | --- | --- |
+| Qwen3.6-35B-A3B UD-Q4_K_XL (22.9 GB; Q6 32.6, Q8 37.8 are the only others) | ~20 GB pinned | works |
+| Qwen3.8-Flash-Next ISTA Q2_0 / IQ2_XS / IQ3_XXS / IQ3_S | 34 / 35.5 / 43 / 50 GB (+10 GB OS) | works only with 45-60 GB free RAM |
+| Orca Flash-Next Uncensored IQ3_XXS (what AS1 serves) | 49.8 GiB arena (ORCA.md) | needs `--mmap-experts` or `--resident-budget-gib N` on AS2 |
+| Flash-Next Coder IQ1_M | 29.6 GB shard 1 | smallest Flash-Next that fits 45 GB free |
+
+Low-RAM modes: `--mmap-experts` (experts mapped from the GGUF; OS cache holds them, much slower with a small card),
+`--resident-budget-gib N` (hottest N GiB in RAM, rest read from file). The PLE/n-gram shard 2 (29-40 GB) always stays on SSD.
+
+**Measured: Qwen3.6-35B-A3B UD-Q4_K_XL, 32k context, vision off, MTP on, 1 stream, via `strata launch --family qwen36 --gpu 0`.**
+Load 84 s end to end (model-file check 45 s of it, engine ready at about 1 min 24 s total). VRAM 15.3 GB of 16.4 (card full),
+host RAM +20 GB (used 51 -> 71 GB; MemAvailable fell to 36-39 GB, below the 45 GB rule while it ran, so the run was kept to 4 min).
+After stop MemAvailable returned to 59 GB. PCIe link read x4 of x8 lanes at idle (check under load; docs say slot may be narrow).
+
+| prompt tokens | TTFT | prefill | decode (200 tokens) |
+| --- | --- | --- | --- |
+| 50 | 0.58 s | - | 64.3 tok/s |
+| 2,178 | 6.5 s | 336 tok/s | 61.2 tok/s |
+| 8,646 | 15.2 s | 569 tok/s | 49.5 tok/s |
+| 25,880 | 39.3 s | 659 tok/s | 15.2 tok/s |
+
+Decode falls hard at 26k (expert cache shrinks as KV grows; docs advise a smaller `--max-context` or larger `--vram-reserve-mib`).
+Strata's own published numbers: 59.7 tok/s decode on an RTX 3060 12 GB (matches ours), 117.8 on an R9700 32 GB.
+
+**Comparisons.** AS1 2x3090 Strata, Flash-Next Orca IQ3_XXS: prefill ~1,440 tok/s at 23k, decode ~148 tok/s (MTP), load 22 s.
+AS2 Strix Halo iGPU (halogen) Flash-Next: decode 42.9 tok/s idle, 24-33 under battle load, prefill ~1,500 at long context (docs/17).
+Different model sizes (3B active for Qwen3.6, a larger Flash-Next), so the 4060 Ti numbers are not a like-for-like speed
+comparison: the 4060 Ti runs the small model about 1.5x the iGPU's Flash-Next decode at short context, at one third to half
+the prefill, and a full card plus 20 GB pinned RAM.
+
+**Flash-Next on the 4060 Ti: not measured yet.** Moving the 85 GB Orca GGUF through the Mac runs at about 9 MB/s (Mac to AS2 link;
+AS1 to AS2 direct ssh fails host-key verification), so it was fetched on AS2 straight from Hugging Face with `pdl.py`
+(8 parallel ranges, ~20-30 MB/s, resumable; token piped from AS1 to `~/strata-test/hf_token`, mode 600). Files in
+`~/strata-test/orca/models`; the pack (`packs/orca-iq3_xxs`, 1.4 GB) was copied from AS1. Remaining: shard 1 (44.6 GB), shard 2
+(40.6 GB), mmproj; then `strata-orca-*.json` with `--resident-budget-gib 8` (or `--mmap-experts`), `--max-context 32768`, MTP off (the MTP rt
+dir, 6.5 GB, is not copied). Expect RAM +8 GB pinned plus page cache; decode will be limited by SSD/page-cache reads of the other experts.
