@@ -77,3 +77,45 @@ a B4 forward is ~12x faster than 4 CPU threads), new eval benches with `device c
 by changing a registered eval), the engine tree-search gate (`docs/attacker/ENGINE_SPEED.md`) with the CPUs here while AS1
 is busy, OutcomeNet / next-state experiments up to ~14 GB. Not for: PPO learner updates (3090s), anything needing more than 16 GB,
 fp32 batches >= 16 when a 3090 is free. No default is flipped by this install; running and registered evals stay on CPU.
+
+## Strata on the 4060 Ti: Qwen3.8-Flash-Next (measured 2026-11-29 19:55-20:30 CST)
+
+Orca Qwen3.8-Flash-Next-Uncensored IQ3_XXS (the model AS1 serves, 85 GB GGUF in two shards, 49.8 GiB expert arena) through
+Strata 0.1.65 CUDA 13 on the 4060 Ti. Test tree `~/strata-test/` on AS2 (docs/24 "Strata on AS2's RTX 4060 Ti"). Nothing installed
+system-wide; server stopped afterwards (VRAM 2 MiB, MemAvailable back to 80 GB). Needs the full pack copy: `orca/packs/orca-iq3_xxs/`
+with `dense.bin` (1,485,606,400 bytes, md5 d8c11586...; a first copy was truncated at 1.31 GB and the engine failed with
+`blk.42.hc_ffn_inject.weight: short read`), `tokenizer/`, `index.txt`, `native_experts.txt`, `compat-bf16.json`, `conversions.json`.
+
+Launch (config `~/strata-test/strata-orca-4060.json`, engine args `--pack ... --native <shard1> --ple-gguf <shard1> --expert-profile
+~/strata-test/src/terminal/data/expert-profile.bin --expert-cache auto --prefill 512 --resident-budget-gib 8 --max-context 32768 --kv int8
+--spec 4 --spec-min-p 0.5`, no `--mtp`; a native IQ pack refuses to start without `--spec T>=2`):
+
+```
+cd ~/strata-test/src; export XDG_DATA_HOME=~/strata-test/xdg STRATA_API_KEY=<key>
+~/ClashEngineering/ops/strixhalo/gpurun.sh --wait-min 0 -- ~/strata-test/venv/bin/python terminal/serve/server.py \
+  --engine strata --config ~/strata-test/strata-orca-4060.json --host 127.0.0.1 --port 8098
+```
+Stop: SIGTERM the `server.py --engine strata` pid (lease and VRAM are released). Bench: `K=<key> venv/bin/python sbench.py 8098 orca-flash-next-iq3`.
+
+| | `--resident-budget-gib 8` | `--resident-budget-gib 16` |
+|---|---|---|
+| health ok / ready for requests | ~20 s / ~60 s (window warm-up) | ~25 s / ~60 s |
+| VRAM | 15.4 GB (expert cache 5,491 slots = 11.1 GiB) | 15.5 GB |
+| MemAvailable (80 GB idle) | min 58.4 GB | min 48.8 GB |
+| 50 tok prompt | TTFT 4.1 s, decode 14.5 tok/s | TTFT 3.1 s, decode 16.1 |
+| 2,178 tok | TTFT 20.9 s (prefill 104 tok/s), decode 17.5 | 16.4 s (133), decode 26.4 |
+| 8,646 tok | 55.6 s (156 tok/s), decode 24.7 | 46.4 s (186), decode 29.1 |
+| 25,880 tok | 149.7 s (173 tok/s), decode 27.5 | 129.5 s (200), decode 28.7 |
+
+Decode rises with each request (the hot experts move into the card/RAM tier; the first request is coldest, and the 16 GiB run
+started warm in the OS page cache). Prefill is PCIe bound (probe 6.7 GB/s, link Gen4 x4-x8): 100-200 tok/s.
+
+Comparison: AS1 2x3090 Strata (same model, MTP on): decode ~148 tok/s, prefill ~1,440 tok/s at 23k, load 22 s. AS2 iGPU halogen
+(Flash-Next): decode ~43 tok/s idle, 24-33 under battle load, prefill ~1,500 at long context. The 4060 Ti is 5x slower than AS1 at
+decode, 7-14x slower at prefill, and slower than the iGPU at every length (decode 0.4-0.65x of iGPU idle, prefill ~0.1x), while using the whole card, 8-16 GiB pinned/
+resident RAM plus a 50 GB page-cache working set on AS2's SSD. Qwen3.6-35B-A3B on the same card (docs/24) is much faster
+(64 tok/s) but is a different, smaller model.
+
+Recommendation: do not use the 4060 Ti for Flash-Next. The iGPU path is faster, needs no extra RAM pressure, and AS1 is far faster for
+long contexts. Keep the card for the CUDA RL/planner work above; if a small second LLM lane is ever wanted on it, use
+Qwen3.6-35B-A3B (64 tok/s short ctx). The test tree can be deleted (orca models 85 GB) when no longer needed.

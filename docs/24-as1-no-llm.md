@@ -235,9 +235,4 @@ Different model sizes (3B active for Qwen3.6, a larger Flash-Next), so the 4060 
 comparison: the 4060 Ti runs the small model about 1.5x the iGPU's Flash-Next decode at short context, at one third to half
 the prefill, and a full card plus 20 GB pinned RAM.
 
-**Flash-Next on the 4060 Ti: not measured yet.** Moving the 85 GB Orca GGUF through the Mac runs at about 9 MB/s (Mac to AS2 link;
-AS1 to AS2 direct ssh fails host-key verification), so it was fetched on AS2 straight from Hugging Face with `pdl.py`
-(8 parallel ranges, ~20-30 MB/s, resumable; token piped from AS1 to `~/strata-test/hf_token`, mode 600). Files in
-`~/strata-test/orca/models`; the pack (`packs/orca-iq3_xxs`, 1.4 GB) was copied from AS1. Remaining: shard 1 (44.6 GB), shard 2
-(40.6 GB), mmproj; then `strata-orca-*.json` with `--resident-budget-gib 8` (or `--mmap-experts`), `--max-context 32768`, MTP off (the MTP rt
-dir, 6.5 GB, is not copied). Expect RAM +8 GB pinned plus page cache; decode will be limited by SSD/page-cache reads of the other experts.
+**Flash-Next on the 4060 Ti: measured 2026-11-29, slow.** Orca IQ3_XXS with `--resident-budget-gib 8` / 16: decode 14-29 tok/s, prefill 100-200 tok/s (PCIe bound), 15.4 GB VRAM, MemAvailable min 58 / 49 GB. Slower than the iGPU halogen path and AS1; not recommended. Numbers and launch command: docs/31 "Strata on the 4060 Ti: Qwen3.8-Flash-Next".
