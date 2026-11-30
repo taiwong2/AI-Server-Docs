@@ -346,3 +346,9 @@ ethernet 0.3 ms, 15-18 MB/s. Old configs: `/root/netplan-bak/`.
 eMeet C960 webcam mic is the default source. The user systemd manager predates `taiwong` joining `audio`, so
 WirePlumber could not open USB sound cards; fixed without restarting user@1000 (which would kill Clash services) via
 an ACL udev rule `/etc/udev/rules.d/71-snd-taiwong.rules`. The onboard "internal mic" input is static/noise only.
+
+### Waydroid memory caps (2026-11-29)
+as2-memguard caps the fleet Waydroid container (`lxc.payload.waydroid` memory.high 6G / max 8G, from
+`/etc/ai-server-2/memguard.json` `cg_caps`) and six unneeded Android apps are disabled in it. Measurements, undo steps
+and the second-fleet-lane cost / go-no-go: [Waydroid on AS2](28-waydroid-as2.md#memory-optimisation-and-a-second-fleet-lane-2026-11-29-2224-2310-cst).
+A lane 2 also lowers clashjobs admission headroom by its cap (the admission formula above counts MemAvailable).
