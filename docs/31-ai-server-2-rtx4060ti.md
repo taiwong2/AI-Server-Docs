@@ -78,6 +78,25 @@ by changing a registered eval), the engine tree-search gate (`docs/attacker/ENGI
 is busy, OutcomeNet / next-state experiments up to ~14 GB. Not for: PPO learner updates (3090s), anything needing more than 16 GB,
 fp32 batches >= 16 when a 3090 is free. No default is flipped by this install; running and registered evals stay on CPU.
 
+## Waydroid and the DRM render node (2026-11-28)
+
+With the 4060 Ti present, NVIDIA is `renderD128` (vendor 0x10de) and the AMD iGPU is `renderD129` (0x1002). Waydroid's
+gralloc/lxc config pointed at renderD128 and the container failed to boot. Node numbers can move again (eGPU unpowered
+at boot, reboot order), so nothing may hard-code them.
+
+- Fix: `/usr/local/sbin/waydroid-drm-fix` (repo: `ops/strixhalo/waydroid-drm/`) finds the node whose
+  `/sys/class/drm/renderD*/device/vendor` is 0x1002. If `drm_device` in `/var/lib/waydroid/waydroid.cfg` or
+  `gralloc.gbm.device` in `waydroid_base.prop` differs, it rewrites the cfg and runs `waydroid upgrade --offline`.
+  Idempotent; logs to the journal (`journalctl -t waydroid-drm-fix`). `--dry-run` only reports.
+- Hooks: `waydroid-drm-fix.service` (root oneshot, `Before=waydroid-container.service`, wanted by it) at boot, plus a
+  drop-in `waydroid-container.service.d/drm-fix.conf` (`ExecStartPre=-`) so a plain container restart is covered too.
+- Tested 22:32 CST: cfg forced to renderD128, container restarted -> cfg, base prop and lxc config_nodes all back to
+  renderD129; Android booted, adb up, fleet restarted.
+- wd2 (second instance, replay collector, paused): `wd2.py` now resolves the AMD node at start
+  (`amd_render_node()`); the existing generated `/var/lib/waydroid2/lxc/waydroid2/config_nodes` and `waydroid.prop`
+  were sed-patched to renderD129. Not started.
+- Backup of the cfg: `waydroid.cfg.bak-4060ti` (lead) and `waydroid.cfg.bak-drmfix`.
+
 ## Strata on the 4060 Ti: Qwen3.8-Flash-Next (measured 2026-11-29 19:55-20:30 CST)
 
 Orca Qwen3.8-Flash-Next-Uncensored IQ3_XXS (the model AS1 serves, 85 GB GGUF in two shards, 49.8 GiB expert arena) through
