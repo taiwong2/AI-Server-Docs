@@ -138,3 +138,19 @@ resident RAM plus a 50 GB page-cache working set on AS2's SSD. Qwen3.6-35B-A3B o
 Recommendation: do not use the 4060 Ti for Flash-Next. The iGPU path is faster, needs no extra RAM pressure, and AS1 is far faster for
 long contexts. Keep the card for the CUDA RL/planner work above; if a small second LLM lane is ever wanted on it, use
 Qwen3.6-35B-A3B (64 tok/s short ctx). The test tree can be deleted (orca models 85 GB) when no longer needed.
+
+## Standing filler: the `as2gpu` orchestrator (2026-11-29)
+
+User 11-29 23:00: the card sat idle. `ops/strixhalo/as2gpu.py` (unit `as2gpu`, systemd --user, 20 s loop, stdlib only) keeps it busy with
+PRE-REGISTERED, stoppable work. Priority: (0) EXTERNAL: any `gpurun.sh` process that is not ours, any clashjobs job on lane `gpu-as2`
+(running or queued), or a foreign compute process makes it SIGTERM its own job (wmnet saves `last.pt`) and start nothing until the card
+has been quiet for 120 s. The registered wide-search Q-A run (WIDE_SEARCH.md WS-1, lane gpu-as2 + gpurun) therefore always wins.
+(1) `wm_shake`: WORLD_MODEL.md s12 pipeline shake-out on the real shards (500 steps; descriptive, not a gate read, not the registered
+checkpoint). (2) `wm_dev`: s6 development fit, starts only when the generator has written >= 10 M samples (`wm/gen2` w*_r*.json);
+2 epochs over a frozen symlink snapshot, val = every 33rd shard; dev only, the registered checkpoint is the 20 M fit.
+Guards: MemAvailable >= 45 GB to start, job stopped below 42 GB for 30 s, temp <= 80 C to start / 85 stop.
+Outputs and log: `~/ClashRuns/as2gpu/{log.md,wm_shake,wm_dev}`. Not offloaded: registered gate benches (R1/R2 latency/served reads keep
+their device class; R2 forbids the card for actors).
+Status: `python3 ~/ClashEngineering/ops/strixhalo/as2gpu.py plan`. Stop: `systemctl --user stop as2gpu` (the job is left running) or
+`touch ~/ClashRuns/as2gpu/STOP` (stops its job cleanly and exits). Undo: `systemctl --user disable --now as2gpu; rm ~/.config/systemd/user/as2gpu.service`.
+Install: `cp ~/ClashEngineering/ops/strixhalo/as2gpu.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now as2gpu`.
