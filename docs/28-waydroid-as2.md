@@ -241,3 +241,67 @@ not a serve restart. The serve unit is MemoryMax 2G / CPUQuota 200%; its relay c
 killed by the Android watchdog (blocked in AMS / display) and has boot-looped every ~74 s since, main thread stuck
 in `SurfaceControl.nativeGetCompositionDataspaces` (fleet SurfaceFlinger/hwcomposer hung). It kept looping after
 wd2 was stopped (18:35). Recovery needs a fleet session restart, which is the fleet owner's call.
+
+## Memory optimisation and a second fleet lane (2026-11-29 22:24-23:10 CST)
+
+Asked: can AS2 run a second ClashLLM fleet Waydroid lane while keeping MemAvailable >= 45 GB for clashjobs (wmgen
+6 workers ~1.5-2.2 GB each, gen12-gen lanes ~3 GB each, R1 eval benches ~20 GB) and the memguard floors?
+
+**Measured (read-only, PSS from smaps_rollup, cgroup v2 stats; 22:24-22:50 CST, fleet live):**
+
+| component | steady | peak seen |
+|---|---|---|
+| fleet Android container `lxc.payload.waydroid` | cgroup 2.8-4.2 GB = anon 1.33-1.6 GB + file 1.4-2.4 GB; PSS 2.67 GB (game 0.74, Google apps 0.86, rest 1.07) | 4.86 GB (memory.peak since the 22:22 session start) |
+| the game (`com.supercell.clashofclans`) | PSS 0.74 GB, RSS 0.94-0.97 GB, 620 MB non-zero anon | - |
+| wd-weston | 70 MB | - |
+| clashllm-fleet cgroup (daemon 0.6 GB + bf_worker 0.76 GB + planner) | 1.3 GB anon, 4.4-8.8 GB with cache | 11.5 GB / 7.6 GB anon during one attack search; memory.peak 17.2 GB at MemoryHigh 16G since 11-28 22:40 (17114 high events) |
+| zram0 (8G zstd, prio 100) | 0.7 GB data -> 0.27 GB compressed (2.6x) | swap 12 GB used during the 11-24/27/28 sheds |
+| slab | 18 GB, 16 GB of it reclaimable (13 GB ext4_inode_cache, 12M inodes) | counted in MemAvailable; not a problem |
+
+Sheds in the last week (11-24 04:39, 11-27 19:38 + KILL, 11-28 04:19, 11-28 16:52 + KILL) were all job-driven
+(usable 16-24 GB, swap 11-12 GB used); the fleet is the victim, not the cause.
+
+KSM (already `run=1`, but nothing is madvised: 328 pages sharing): a read-only page-hash scan of all 89 fleet Android
+processes (`/proc/PID/pagemap` + `/proc/PID/mem`) finds 1.29 GiB of distinct non-zero anon frames, of which only
+68 MiB are duplicates, plus 42 MiB zero pages: **~110 MB (4%) per instance**. Across two instances the upper bound is
+the game's pointer-free pages, 242 MB (39% of its anon); realistic total for two lanes ~0.2-0.4 GB. `MemoryKSM=yes`
+(systemd 259, kernel 7.0) sets merge-any and it survives fork+exec (tested with a throwaway `systemd-run`), so it would
+apply to the whole Android tree, but only after a waydroid-container.service restart. Not enabled: the gain does not
+justify a fleet restart; do it together with a lane-2 bring-up (below).
+
+**Changed (each reversible):**
+
+1. Six unneeded Android packages disabled in the fleet instance (`pm disable-user --user 0`):
+   `com.google.android.googlequicksearchbox`, `com.google.android.projection.gearhead`, `com.google.android.apps.restore`,
+   `com.stevesoltys.seedvault`, `org.lineageos.waydroidupdater`, `com.android.printspooler`. Container anon
+   1442 -> 1337 MB, processes 89 -> 85, Android PSS 2.67 -> 2.29 GB. GMS, Play Store, webview, launcher, systemui kept
+   (game login / rendering). Undo:
+   `sudo lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/sh -c "pm enable <pkg>"`.
+2. Fleet container memory cap: as2-memguard (ClashEngineering 2bac7c28, `cg_caps`, off by default) now writes
+   `/etc/ai-server-2/memguard.json` = `{"cg_caps": {"lxc.payload.waydroid": {"memory.high": "6G", "memory.max": "8G"}}}`
+   onto the LXC cgroup whenever it exists and differs (LXC recreates it at every session start with `max`), logs
+   `CAP ...` to /var/log/as2-memguard.log, and counts that cgroup for the "at memory.high: not shedding" PSI note.
+   Peak seen 4.86 GB, so the cap only bites on a runaway. Undo: `sudo rm /etc/ai-server-2/memguard.json` (or drop the
+   key), then `echo max | sudo tee /sys/fs/cgroup/lxc.payload.waydroid/memory.{high,max}`; old binary
+   `/usr/local/sbin/as2-memguard.bak-1129`.
+
+Not changed, on purpose: dalvik heap props (the game is native; Java heaps are small), LMK minfree (Android sees the
+host's 112 GB, so lmkd never kills; the cgroup cap is the real limit), animations (no memory effect; the fleet's
+timings were tuned with them on), zram size (8G is ample outside job-driven pressure), the planner recycle threshold
+(the 7.6 GB search peak is freed when the search ends; the leak recycling works). `~/waydroid-coach/ramguard.sh`
+(wd-ramguard) still names `clashllm-daemon`, which no longer exists, so below 25 GB it only stops wd-session; the
+fleet planner is not killed by it (memguard covers that).
+
+**Second fleet lane: incremental cost (estimate from the numbers above and wd2's 11-22 runs: uncapped peak 4.8 GiB with
+Clash loaded):** Android ~1.4 GB anon + ~1.5 GB cache steady (cap memory.high 4G / max 5G, swap allowed), weston
+0.07 GB, a second live view ~0.06 GB; the daemon itself is shared. Typical **+3 GB**, **+4-5 GB at peak**, plus
+**+7 GB** more if both lanes run an attack search at once (one planner at a time keeps it at +5 GB).
+Go/no-go and the setup: ClashEngineering docs (STATUS / ops notes) and the 11-29 memopt report; short form:
+- GO on memory when the planner is serialised across lanes (or `CLASHLLM_PLANNER_PROCS` capped for lane 2) and lane 2
+  is the first thing shed: own guard, start >= 54 GB MemAvailable, stop < 45 GB, so the 45 GB bench reserve holds.
+  Shed order: lane 2 (45 GB) -> wd2 (28.5 GB) -> fleet lane 1 (wd-ramguard 25 GB, memguard 2 GB / PSI).
+- Binder: lane 2 must get its own binderfs devices (`<lane>-{binder,vndbinder,hwbinder}`, as wd2.py does), own LXC
+  name/dir, bridge/subnet, weston socket and data dir. memguard: lane-2 units first in `shed_units`, last in
+  `restore_order`, and a `cg_caps` entry for its cgroup. wd2-watchdog: its lxc name must be treated as protected
+  (another fleet) for wd2 trips and as "ours" (expendable) for lane-1 trips; today `OURS = ("waydroid2",)` would
+  misattribute lane-2 binder lines as "unknown".
