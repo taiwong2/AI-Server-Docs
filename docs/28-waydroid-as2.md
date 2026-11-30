@@ -305,3 +305,83 @@ Go/no-go and the setup: ClashEngineering docs (STATUS / ops notes) and the 11-29
   `restore_order`, and a `cg_caps` entry for its cgroup. wd2-watchdog: its lxc name must be treated as protected
   (another fleet) for wd2 trips and as "ours" (expendable) for lane-1 trips; today `OURS = ("waydroid2",)` would
   misattribute lane-2 binder lines as "unknown".
+
+## Fleet lane 2 (wdlane2, 2026-11-30)
+
+The user approved a second ClashLLM fleet Waydroid lane (11-30 14:00 CST): one lane caps at ~15 visits/h under the
+1-switch-per-4-min pacing. wd2 was **not** repurposed, because the replay collector is running (replays19x-driver/serve
+active since 11-28 21:52) and uses it for logins. Lane 2 is a fresh, third instance driven by the same controller
+code: `ops/strixhalo/waydroid2/wd2.py --instance lane2` (ClashEngineering fa164677 + 1bef0344), installed root-owned as
+**`/usr/local/sbin/wdlane`**. The collector's copy in `~/ce_replayfetch` and the default `wd2` profile are unchanged.
+
+| | fleet lane 1 | wd2 (collector) | **lane 2** |
+|---|---|---|---|
+| LXC | `waydroid`, `/var/lib/waydroid/lxc` | `waydroid2` | `wdlane2`, `/var/lib/wdlane2/lxc` (cgroup `lxc.payload.wdlane2`) |
+| binder | `anbox-*` | `wd2-*` | `/dev/binderfs/wl2-{binder,vndbinder,hwbinder}` |
+| network | `waydroid0` 192.168.240.0/24 | `waydroid1` .241 | bridge `wdlane2` 192.168.242.0/24, own dnsmasq, **fixed lease 192.168.242.112** (hwaddr 00:16:3e:f9:d3:52), iptables-legacy rules tagged `wl2` |
+| adb | 192.168.240.112:5555 | (lxc-attach only) | **192.168.242.112:5555** (host key authorised: lane 1's adb_keys) |
+| weston | `wayland-wd` | `wayland-wd2` | `wayland-wl2` (transient user unit `wl2-weston`, 1600x900 headless gl kiosk) |
+| data | `~/.local/share/waydroid/data` | `~/.local/share/waydroid2/data` | `~/.local/share/wdlane2/data` (clone of lane 1, below) |
+| units | waydroid-container, wd-session | wd2-container, wd2-guard | `wl2-container` (`MemoryKSM=yes`), `wl2-guard` |
+
+Caps (LXC config, also enforced by memguard `cg_caps`): memory.high 4G, memory.max 5G, swap.max 2G, cpu.max 4 cores,
+cpu.weight 50. Floors: `start` refuses below MemAvailable 54000 MB; `wl2-guard` stops lane 2 once MemAvailable has been
+< 45000 MB for 20 s in a row, or at once < 40000 MB (11-30 14:09 a 2 s dip to 44.3 GB from a wd2 login peak stopped it
+two minutes after boot; hence the 20 s). Boot measured: cgroup ~3.9 GB during first boot (dexopt), ~2.3 GB idle on
+the launcher after the clone boot.
+
+**Game and Switch ID list.** The SCID prefs (`com.supercell.id.scid_plugin.ScidPlugin.xml`,
+`com.supercell.id.util.SharedDataStorage.xml`) are androidx EncryptedSharedPreferences, i.e. bound to the app's
+Android Keystore key (per uid), so an app-data copy alone would not carry the remembered accounts. Lane 2's data dir
+is therefore a **full rsync clone of lane 1's** (`rsync -aHAX --numeric-ids`, two passes, ~10 s, 14:07 CST) excluding
+`local/tmp` (never copied: the user's fs/Frida lives there in lane 1), app `cache`/`code_cache`, dropbox,
+tombstones, anr. Same Clash install (19.32.4, uid 10146), keystore, Switch ID list, adb key, Android ID / GMS identity
+(both lanes look like the same device behind the same IP). The fresh first-boot data is kept at
+`~/.local/share/wdlane2/data.fresh1130`. `/var/lib/wdlane2/cloned_from.json` records the copy: lane 1 was on
+**nemo39** then, so lane 2's client stored session is nemo39. **Clash was never launched in lane 2** by the bring-up
+(launcher on top, `pidof` empty): its stored login is a lane-1 account and a launch would take that account's session.
+The first launch belongs to the fleet's lane-2 daemon after it has claimed the account it switches to.
+
+```
+sudo -n /usr/local/sbin/wdlane --instance lane2 start | stop | status | sh "<android shell line>"
+#   status prints 'lane2: lxc RUNNING ...' and 'STATUS instance=lane2 lxc=... serial=192.168.242.112:5555 mem_mb=.. avail_mb=..'
+adb connect 192.168.242.112:5555      # as taiwong, no prompt
+sudo sh ~/ce_fleetlane2/ops/strixhalo/waydroid2/install_wdlane.sh    # reinstall wdlane after a wd2.py change
+```
+
+**memguard** (`/etc/ai-server-2/memguard.json`, backup `memguard.json.bak-1130`, old binary
+`/usr/local/sbin/as2-memguard.bak-1130`): `cg_caps` gains `lxc.payload.wdlane2` 4G/5G, and the new `lane2` key turns on
+the shed-first lane: usable < 45 GB for 20 s -> `clashllm-fleet-lane2.service` (user unit) gets a graceful stop (the
+slot finishes), then the container is stopped once that unit is down / after 300 s / at once below 40 GB; every host
+shed stops lane 2 first. Lane 2 is restored last: its unit restarts only after usable stayed >= 54 GB with calm PSI
+for 300 s (the daemon then starts the container). Shed order now: lane 2 (45 GB) -> wd2 (28.5 GB) -> lane 1
+(wd-ramguard 25 GB, memguard 2 GB / PSI). Log lines `LANE2 ...` in /var/log/as2-memguard.log.
+
+**wd2-watchdog** runs the lane-2-aware code from the server worktree `~/ce_fleetlane2` through the drop-in
+`/etc/systemd/system/wd2-watchdog.service.d/lane2.conf`. Lane-2 pids (live or cached) and unattributed lines inside
+lane 2's own start/stop window (`/run/wdlane2/{starting,stopping}`) count as `lane2`: never in the lane-1 burst, never
+a trip. A lane-1 trip while lane 2 is up (or stopped < 180 s ago) also stops lane 2 (expendable). A lane-2 Android
+restart outside its own window while wd2 is up stops wd2 (lane 2 protected) and writes the usual TRIPPED marker.
+
+**KSM on lane 1: not done.** It needs a `waydroid-container.service` restart (lane 1 down ~1-2 min), worth ~0.1-0.2 GB.
+When it is done, between fleet slots: `sudo systemctl edit waydroid-container` -> `[Service]` `MemoryKSM=yes`, then
+`sudo systemctl restart waydroid-container` and the stale-session runbook above. Lane 2 has it from its first start.
+
+Observed during bring-up (14:04-14:20 CST): lane 1 system_server unchanged (pid 330 in-container) throughout. The
+binder_linux "undelivered transaction ... process died" / "send failed reply" lines in dmesg come from wd2's
+cgroup (the collector's login cycle; they were there before lane 2 started); none attributed to lane 1.
+
+**Undo (all of lane 2):**
+```
+systemctl --user disable --now clashllm-fleet-lane2          # the fleet side (owned by the fleet lane agent)
+sudo /usr/local/sbin/wdlane --instance lane2 remove          # stop + delete the wl2-* binder devices
+sudo rm -rf /var/lib/wdlane2 ~/.local/share/wdlane2 /run/wdlane2
+sudo rm /usr/local/sbin/wdlane /usr/local/sbin/wdlane.bak
+# memguard: back to the 11-29 config and binary
+sudo cp /etc/ai-server-2/memguard.json.bak-1130 /etc/ai-server-2/memguard.json
+sudo cp /usr/local/sbin/as2-memguard.bak-1130 /usr/local/sbin/as2-memguard && sudo systemctl restart as2-memguard
+# watchdog: back to the collector's own copy
+sudo rm /etc/systemd/system/wd2-watchdog.service.d/lane2.conf && sudo systemctl daemon-reload && sudo systemctl restart wd2-watchdog
+git -C ~/ClashEngineering worktree remove ~/ce_fleetlane2
+```
+No sudoers change was needed (taiwong already has NOPASSWD sudo).
