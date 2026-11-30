@@ -385,3 +385,28 @@ sudo rm /etc/systemd/system/wd2-watchdog.service.d/lane2.conf && sudo systemctl 
 git -C ~/ClashEngineering worktree remove ~/ce_fleetlane2
 ```
 No sudoers change was needed (taiwong already has NOPASSWD sudo).
+
+### Lane 2 canary, 2026-11-30 14:56-15:00 CST: lane 1 crashed, lane 2 OFF again
+
+- Fleet side (ClashEngineering, live on lane 1 since 14:55 as `agent/lane2-live` a9b5f3a9 = A's r5-live 4eb5df8d + lanes;
+  origin/main c4b183a1 + follow-ups): `clashllm/fleet/lanes.py` (cross-lane account holds under flock, lane-2 allowlist
+  `~/clashllm-data/fleet/lanes/lane2/ENABLED`, seed login `.../lane2/seed.json`), `lanedev.py` (lane-2 Device: maps
+  lane-1 host commands onto `/usr/local/sbin/wdlane --instance lane2`, refuses the rest), per-lane state/active/
+  driver-lock files, game pid picked by LXC cgroup, sudo memread carries `CLASHLLM_LANE`, own adb server port 5038.
+  User unit `~/.config/systemd/user/clashllm-fleet-lane2.service` (checkout `~/ce_clashllm_lane2` follows lane 1's HEAD).
+- 14:56 lane 2 started its client on the seed login nemo39 and switched to nemo23 at 14:57 (45 s; the cloned Switch
+  ID list works). **14:57 lane 1's system_server died** (watchdog trip "fleet system_server pid 161355 -> None",
+  binder "undelivered TRANSACTION_COMPLETE" during a bring-up; it stopped wd2 and lane 2). At 14:56:00 another Android
+  instance was being torn down too (wd2 collector login cycle), so three instances were starting/stopping at once and
+  the cause cannot be pinned to lane 2 alone. iGPU VRAM was fine (0.4 of 16 GB). Lane 1's daemon recovered by itself
+  (Waydroid restart, adb reconnect): next verified switch 15:12 (~15 min lost). Second time (after wd2 on 11-22) that
+  lane 1's system_server died while another Android instance was starting.
+- State left: `clashllm-fleet-lane2` disabled + inactive, `~/clashllm-data/fleet/lanes/lane2/daemon.STOP` present,
+  container `wdlane2` STOPPED, lane-2 holds released (its stored login is nemo23; on restart the daemon re-adopts it
+  and waits while lane 1 holds it). Lane 1 runs the lane code with no other lane, i.e. behaves as before.
+- To retry (user's decision): `rm ~/clashllm-data/fleet/lanes/lane2/daemon.STOP; systemctl --user start clashllm-fleet-lane2`
+  (the daemon starts the container itself). Safer retry: only while the wd2 collector is not cycling logins, and watch
+  `journalctl -u wd2-watchdog -f` + lane 1's system_server pid for 30 min.
+- Full undo of the fleet side: `systemctl --user disable --now clashllm-fleet-lane2; rm ~/.config/systemd/user/clashllm-fleet-lane2.service;
+  git -C ~/ClashEngineering worktree remove ~/ce_clashllm_lane2; rm -r ~/clashllm-data/fleet/lanes` (lane 1 needs no
+  change: without `CLASHLLM_LANE` and without holds it behaves exactly as before). Infra undo: the list above.
