@@ -154,3 +154,5 @@ their device class; R2 forbids the card for actors).
 Status: `python3 ~/ClashEngineering/ops/strixhalo/as2gpu.py plan`. Stop: `systemctl --user stop as2gpu` (the job is left running) or
 `touch ~/ClashRuns/as2gpu/STOP` (stops its job cleanly and exits). Undo: `systemctl --user disable --now as2gpu; rm ~/.config/systemd/user/as2gpu.service`.
 Install: `cp ~/ClashEngineering/ops/strixhalo/as2gpu.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now as2gpu`.
+
+See also: AS1 serves Flash-Next again since 2026-12-01 (unit `as1-llm`, auto-yield to gen2 work): docs/24 "2026-12-01 update".

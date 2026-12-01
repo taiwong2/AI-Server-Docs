@@ -1,0 +1,9 @@
+[Unit]
+Description=AS1 LLM: Orca Qwen3.8-Flash-Next (Strata, both 3090s) loaded and held; yields via as1-llm-yield. Docs: AI-Server-Docs docs/24
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/as1-llm-run.sh
+ExecStopPost=%h/.local/bin/as1-llm-stop.sh
+TimeoutStartSec=infinity
+TimeoutStopSec=150
+Restart=no

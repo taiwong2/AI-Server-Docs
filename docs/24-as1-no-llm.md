@@ -236,3 +236,27 @@ comparison: the 4060 Ti runs the small model about 1.5x the iGPU's Flash-Next de
 the prefill, and a full card plus 20 GB pinned RAM.
 
 **Flash-Next on the 4060 Ti: measured 2026-11-29, slow.** Orca IQ3_XXS with `--resident-budget-gib 8` / 16: decode 14-29 tok/s, prefill 100-200 tok/s (PCIe bound), 15.4 GB VRAM, MemAvailable min 58 / 49 GB. Slower than the iGPU halogen path and AS1; not recommended. Numbers and launch command: docs/31 "Strata on the 4060 Ti: Qwen3.8-Flash-Next".
+
+## 2026-12-01 update: AS1 serves Flash-Next again on user request (unit `as1-llm`)
+
+User 12-01 00:05 CST: "can we load Qwen Flash-Next on AS1?" This overrides "AS1 serves no LLM" above for Flash-Next only (the
+benches, LM Studio, Ollama stay off). Reuses the existing Strata stack (system unit `strata.service` on 127.0.0.1:8081 through
+`gpurun.sh --gpu 0,1`, and `strata-proxy` on the tailnet), nothing new on the engine side. Scripts: `scripts/as1-llm/` in this repo
+(copied to `~/.local/bin` and `~/.config/systemd/user` on AS1).
+
+- `as1-llm.service` (user): parks the arch19 GPU labeller (`~/ClashRuns/arch19label/label/STOP_AS1`; it finishes the current base), waits
+  for both cards, runs `strata-mode on --hold forever` (both 3090s leased, 256k..1M context as `~/orca/strata-orca.json`). Stopping it
+  unloads Strata and removes our STOP_AS1 (the labeller restarts itself within 5 min).
+- `as1-llm-yield.service` (user, enabled): every 20 s. Stops `as1-llm` when `~/ClashRuns/as1util/HOLD` is non-empty (HOLD=ALL), any
+  `*served*`, `gen2r*-*`, learner/trainer/W3/R2 unit is active, or MemAvailable < 15 GB (after a 4 min load grace). Restarts it after
+  2 min of quiet and MemAvailable >= 20 GB (only if it stopped it). Log: `journalctl --user -u as1-llm-yield`.
+- Measured 12-01: loaded in ~30 s, VRAM 23.2 + 23.2 GB, MemAvailable 28 GB loaded (labeller parked), decode ~130 tok/s (300 tokens in
+  2.3 s, MTP on), `/health` loaded:true. Bearer key = `STRATA_API_KEY` in `~/.config/strata/env` (vault).
+- Endpoint: `http://ai-server-1:8080/v1` (Tailscale 100.70.25.10:8080, OpenAI-compatible, model id `orcarouter-qwen3.8-flash-next-uncensored-iq3_xxs`;
+  any id is accepted). While `as1-llm` is stopped the proxy still answers /health and will load it on the first request if the
+  cards are free (503 if leased); that load has no yield protection beyond the proxy's 30 min idle unload, so point clients at it
+  only when AS1 is not about to run a served read.
+- Using it (NOT changed): the Mac dsh proxy / AS2 LLM mode currently go to AS2's halogen Flash-Next; to use AS1 instead set their
+  upstream to `http://ai-server-1:8080` with the AS1 key (AS1 is about 3x the decode and the same prefill speed of AS2).
+- Undo: `systemctl --user disable --now as1-llm-yield; systemctl --user stop as1-llm` (or `strata-mode off --force`). Make AS1
+  LLM-free again: also remove the two units and scripts above.

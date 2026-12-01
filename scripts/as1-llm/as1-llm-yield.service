@@ -1,0 +1,8 @@
+[Unit]
+Description=AS1 LLM auto-yield watcher (stops as1-llm for HOLD=ALL / served / R2 learner units / low RAM; restarts after 2 min quiet)
+[Service]
+ExecStart=%h/.local/bin/as1-llm-yield.sh
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target
