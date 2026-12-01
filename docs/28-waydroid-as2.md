@@ -410,3 +410,51 @@ No sudoers change was needed (taiwong already has NOPASSWD sudo).
 - Full undo of the fleet side: `systemctl --user disable --now clashllm-fleet-lane2; rm ~/.config/systemd/user/clashllm-fleet-lane2.service;
   git -C ~/ClashEngineering worktree remove ~/ce_clashllm_lane2; rm -r ~/clashllm-data/fleet/lanes` (lane 1 needs no
   change: without `CLASHLLM_LANE` and without holds it behaves exactly as before). Infra undo: the list above.
+
+### Lane 2 retry, 2026-12-01 00:47-01:28 CST: lane 1 did not crash, lane 2 is memory-bound
+
+User-approved (12-01 00:30 CST): stop the collector driver and retry lane 2 with the 5 canary accounts.
+
+- **Collector driver stopped.** `replays19x-driver` had been active since 11-28 21:52 even though the user paused
+  the collector on 11-28 05:35. It was cycling wd2 logins, and every one failed ("wd2 did not boot"; 631
+  `login-failed` in driver.jsonl, none ok since 11-28 21:20). At 00:47 CST: `systemctl --user stop` + `disable`, then
+  `wd2.py route-off` + `wd2.py stop`. The `waydroid2` container is STOPPED. Left as they were: replays19x-serve,
+  replays19x-memlog, the drivesync timer and wd2-watchdog. Restart only when the user asks
+  (`replays19x.sh start` + `systemctl --user enable replays19x-driver`).
+- **Why wd2 never booted: it was on the NVIDIA card.** The collector's wd2.py (`~/ce_replayfetch`, 8c9c5050)
+  hardcodes `/dev/dri/renderD128` (config_nodes + `gralloc.gbm.device`). Since the RTX 4060 Ti went in on 11-28,
+  renderD128 is the NVIDIA card (vendor 0x10de), and the AMD iGPU is renderD129. wd2's surfaceflinger aborted (SIGABRT)
+  on every boot, so the Android instance looped through bring-up and teardown for ~3 min per login, around the clock.
+  The lane-2 wd2.py (1bef0344) already picks the AMD render node. Before resuming the collector, move
+  `~/ce_replayfetch` to a wd2.py that has that lookup.
+- **Every recent lane-1 system_server death happened during a wd2 boot loop:** 11-29 03:52 and 06:37,
+  11-30 14:57 and 23:39 (watchdog.jsonl trips "fleet system_server pid changed", each with `stopped: ["waydroid2"]`).
+  Lane 2 was up only at 14:57. The 23:39 one had lane 2 off: the kernel log shows wd2's surfaceflinger SIGABRT
+  plus a burst of `binder_linux: send failed reply / undelivered transaction ... process died` at 23:38:33, and lane 1
+  died about 60 s later. All instances share one binder_linux driver (separate binderfs devices, one global
+  debugfs/transaction table). So the likely mechanism is a crashing instance's binder teardown storm hitting
+  lane 1, not lane 2 itself. It is not proven at the code level.
+- **Lane-1 baseline before the start:** system_server host pid 842673 (in-container 331, up since 11-30 23:41),
+  crash buffer empty since that boot, binder stats BR_FAILED_REPLY 2, MemAvailable 47-67 GB.
+- **Lane 2 start:** 00:58:16. The start waited for MemAvailable >= 55 GB for 30 s (`~/l2start.sh`), because jobs hold
+  it at 43-50 GB. Android was up at 00:58:23. Lane 2 switched to nemo6 at 00:59:22 (41 s, the step that preceded the
+  11-30 crash) and finished that slot. It switched to nemo39 at 01:06:11 and finished that slot too. 2 slots in 9 min.
+  Kernel log: 2 binder lines, both lane 2's own bring-up. Watchdog: `{"lane2": 7}` binder lines, no trip.
+- **memguard shed lane 2 at 01:07:30** (usable 44.8 GB < 45 GB for 20 s), first the unit, then the container. That is
+  the designed shed order, and no lane-1 effect followed.
+- **Lane 1 across 00:48-01:28:** system_server 842673 the whole time (5 s samples). No FATAL EXCEPTION, ANR or
+  `system_server` crash lines in its crash/system logcat. No watchdog trip. Lane 1 kept slotting.
+- **Throughput:** `python -m clashllm.fleet.utilisation --hours 1` read 10 slots/h, builders 27.0% at 00:47, and
+  15 slots/h, builders 29.8% at 01:28. The 15 include lane 2's 2 slots, so lane 1 alone did ~13/h. Part of that rise is
+  r10's farm cap, not lane 2.
+- **Lane 2 was not grown to half the fleet: memory, not stability, is the limit now.** MemAvailable from 00:48 to
+  01:28 (clashjobs: wmgen x6, wm train, gen2r2, archdraw) was >= 54 GB in 10% of samples and < 45 GB in 6%. With
+  lane 2's +3-5 GB, it sits on the 45 GB shed line. Lane 2 earns its slots only when the jobs leave >= ~55 GB.
+- **State left:** `clashllm-fleet-lane2` inactive (stopped by memguard, still enabled for memguard restore), no
+  `daemon.STOP`, ENABLED = the 5 canaries. memguard restarts lane 2 by itself once usable stays >= 54 GB with
+  calm PSI for 300 s. The safety net `lane2-retry-mon` (user unit, `~/l2mon.sh`, logs in `~/lane2_retry_1201/`) still
+  runs: it writes `daemon.STOP`, stops the unit and the container on any lane-1 system_server change. Stop it with
+  `systemctl --user stop lane2-retry-mon`. To keep lane 2 off for good: `touch ~/clashllm-data/fleet/lanes/lane2/daemon.STOP`.
+- **Next:** (1) fix the collector's render node before it runs again. (2) Grow lane 2 past the canaries only when job
+  memory leaves room, for example a smaller lane 2 (Google apps disabled as on lane 1, memory.high 3G), or when
+  the wmgen fleet is not running. Lane 2 with 25 accounts that is shed every few minutes would mostly burn switches.
