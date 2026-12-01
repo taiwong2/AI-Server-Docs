@@ -458,3 +458,32 @@ User-approved (12-01 00:30 CST): stop the collector driver and retry lane 2 with
 - **Next:** (1) fix the collector's render node before it runs again. (2) Grow lane 2 past the canaries only when job
   memory leaves room, for example a smaller lane 2 (Google apps disabled as on lane 1, memory.high 3G), or when
   the wmgen fleet is not running. Lane 2 with 25 accounts that is shed every few minutes would mostly burn switches.
+
+## Lane 2 slimmed + AS2 memory floor 45 -> ~10 GB (2026-12-01 01:40-02:00 CST)
+
+**Lane 2 slim (measured):** the six apps (googlequicksearchbox, gearhead, apps.restore, seedvault, waydroidupdater,
+printspooler) were disabled in wdlane2 at 01:46 through `wdlane --instance lane2 sh pm disable-user --user 0 <pkg>`
+(script `~/l2slim.sh`, log `~/lane2_slim_1201/slim.log`; persists in the lane-2 data dir). Lane-2 cgroup, 2.5 min
+after boot with Clash loaded: before 2598 MB (anon 1389, file 1030, 98 procs, peak 2635), after 2615 MB (anon 1407).
+No change, because on a fresh boot those apps were not yet resident (lane 1 saw -105 MB anon only after hours of use).
+Expect the saving to show later, not at boot. Caps left at memory.high 4G / max 5G (peak 2.6 GB at 2.5 min, 4.8 GB
+uncapped earlier): not tightened without a longer-run peak. Undo: `pm enable <pkg>` the same way.
+
+**User decision 01:40 CST: the 45 GB AS2 floor drops to ~10 GB.** Changes (shed order lane 2 -> main fleet lane 1 -> never
+a capped clashjob):
+- clashjobs `mem_reserve_gb` 32 -> 10 (lead, `~/clash-jobs/config.json.bak-20261201-floor`).
+- `/etc/ai-server-2/memguard.json` (backup `.bak-20261201-floor`): `lane2` stop 12 / hard 8 / start 18, `psi_usable_gb`
+  25 -> 12 (PSI-only shed of lane 1), `restore_gb` 40 -> 16. Built-in shed_gb 2 / kill_gb 1 for lane 1 unchanged.
+- `~/waydroid-coach/ramguard.sh` (wd-ramguard; backup `.bak-20261201-floor`): floor 25600 -> 10240 MB (it stops wd-session,
+  i.e. lane 1; at 25 GB it would have shed lane 1 before lane 2).
+- `/usr/local/sbin/wdlane` lane-2 profile (backup `wdlane.bak-20261201-floor`; repo wd2.py, merged): STOP 45000 -> 12000,
+  START 54000 -> 18000, HARD 40000 -> 8000. **This was a third, separate guard:** at 01:50 it stopped lane 2 (usable
+  35 GB < 45) five minutes after memguard (12/18) had started it. The three floor sets must agree.
+- as2gpu.py MEM_START/MEM_STOP 45/42 -> 16/12, `clashlab.wm.gen --floor-gb` default 45 -> 10 (wm_gen.sh note), merged
+  f262844c and deployed to AS2. Running processes keep the old values until restarted (as2gpu.service would interrupt
+  its filler job, so it was not restarted; wmgen workers pick up 10 at their next round).
+- Not changed: wd2 (paused collector) floors 28.5/33 GB; train_guard / other scripts that mention 45.
+- Undo: restore the `.bak-20261201-floor` files, `systemctl --user restart wd-ramguard`, revert the repo commits.
+
+**Collector fix:** wd2.py (origin/main ac5c8d33) picks the AMD render node by driver (amdgpu), test in tests/test_wd2.py;
+`~/ce_replayfetch` fast-forwarded to it (detached HEAD). Collector still paused; wd2 not started.

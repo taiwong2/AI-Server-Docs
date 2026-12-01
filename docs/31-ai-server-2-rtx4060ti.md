@@ -46,7 +46,7 @@ clashjobs submit --lane gpu-as2 --cpus 8 --mem-gb 24 -- $HOME/ce_X/ops/strixhalo
 ```
 
 Use the clashjobs lane `gpu-as2` (one job at a time) for the queue, accounting and logs; the lease picks the card. Keep
-AS2 MemAvailable >= 45 GB and keep CPU use small while registered evals run (they share the 32 threads).
+AS2 MemAvailable >= 16 GB (12-01: floor 45 -> ~10 GB, as2gpu start 16 / stop 12) and keep CPU use small while registered evals run (they share the 32 threads).
 
 ## Measured speed (2026-11-28/29)
 
@@ -148,7 +148,7 @@ has been quiet for 120 s. The registered wide-search Q-A run (WIDE_SEARCH.md WS-
 (1) `wm_shake`: WORLD_MODEL.md s12 pipeline shake-out on the real shards (500 steps; descriptive, not a gate read, not the registered
 checkpoint). (2) `wm_dev`: s6 development fit, starts only when the generator has written >= 10 M samples (`wm/gen2` w*_r*.json);
 2 epochs over a frozen symlink snapshot, val = every 33rd shard; dev only, the registered checkpoint is the 20 M fit.
-Guards: MemAvailable >= 45 GB to start, job stopped below 42 GB for 30 s, temp <= 80 C to start / 85 stop.
+Guards (12-01, was 45/42): MemAvailable >= 16 GB to start, job stopped below 12 GB for 30 s (MEM_START/MEM_STOP in as2gpu.py, f262844c; the running as2gpu.service process keeps 45/42 until its next restart), temp <= 80 C to start / 85 stop.
 Outputs and log: `~/ClashRuns/as2gpu/{log.md,wm_shake,wm_dev}`. Not offloaded: registered gate benches (R1/R2 latency/served reads keep
 their device class; R2 forbids the card for actors).
 Status: `python3 ~/ClashEngineering/ops/strixhalo/as2gpu.py plan`. Stop: `systemctl --user stop as2gpu` (the job is left running) or
