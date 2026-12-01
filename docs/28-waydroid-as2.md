@@ -487,3 +487,108 @@ a capped clashjob):
 
 **Collector fix:** wd2.py (origin/main ac5c8d33) picks the AMD render node by driver (amdgpu), test in tests/test_wd2.py;
 `~/ce_replayfetch` fast-forwarded to it (detached HEAD). Collector still paused; wd2 not started.
+
+## Fleet lanes 3-5 (2026-12-01 14:20-15:50 CST)
+
+User 12-01 14:00 CST: "Let's go 5, it's fine" (accepts five lanes behind the one home IP, each at one switch per 4 min).
+Code: ClashEngineering main 5c54bfc6 + d54c8998 (live via `agent/clashllm-r15-lanes-live` 90b6738b, then the r15 agent's
+`agent/clashllm-lanefix-live` 3182b57c and later live branches, which all carry it).
+
+| lane | LXC / cgroup | bridge, fixed lease (adb) | adb server | binder | weston | data | unit |
+|---|---|---|---|---|---|---|---|
+| 1 | `waydroid` | waydroid0 192.168.240.112 | 5037 | anbox-* | wayland-wd | ~/.local/share/waydroid/data | clashllm-fleet |
+| N=2..5 | `wdlaneN` / `lxc.payload.wdlaneN` | `wdlaneN` 192.168.24N.112, hwaddr 00:16:3e:f9:d3:5N | 5036+N | `wlN-*` | wayland-wlN (`wlN-weston`) | ~/.local/share/wdlaneN/data | clashllm-fleet-laneN |
+
+Each lane: container unit `wlN-container` (MemoryKSM=yes), guard `wlN-guard`, caps memory.high 4G / max 5G / swap 2G,
+cpu.max 4 cores, cpu.weight 50, start marker `/run/wdlaneN/{starting,stopping}`, checkout `~/ce_clashllm_laneN` (the
+prestart moves it to lane 1's HEAD; a lane-1 RELOAD carries every lane).
+
+**Floors (the three guard sets agree; highest lane shed first, lane 1 last):**
+
+| | stop (20 s below) | hard (at once) | start / restore |
+|---|---|---|---|
+| lane 5 | 18 GB | 14 GB | 24 GB |
+| lane 4 | 16 GB | 12 GB | 22 GB |
+| lane 3 | 14 GB | 10 GB | 20 GB |
+| lane 2 | 12 GB | 8 GB | 18 GB |
+| lane 1 | memguard built-in 2 GB / PSI (psi_usable_gb 12), wd-ramguard 10 GB | | restore_gb 16 |
+
+- `wdlane` (wd2.py `lane_profile(n)`; floors 12/18/8 GB + 2 GB per lane) enforces them in `wlN-guard` and at `start`.
+- as2-memguard: new key `"lanes": {"lane2": {...}, ..., "lane5": {...}}` (the old `"lane2"` key still works), one
+  shed-first state machine per lane (`LANEN ...` log lines); a host shed stops every secondary lane, highest first;
+  `cg_caps` has `lxc.payload.wdlane2..5` 4G/5G.
+- **Clone + seed:** `sudo wdlane --instance laneN clone [--force]` = two `rsync -aHAX --numeric-ids --delete` passes of lane
+  1's data dir (stopped lane only; excludes `/data/local/*` (the user's fs/Frida and tools; Android recreates
+  /data/local/tmp), app cache/code_cache, dropbox, tombstones, anr; `/var/lib/wdlaneN/cloned_from.json`). The clone's
+  stored login is lane 1's account of that moment: `~/lanes5_1201/clone_lane.sh N` waits until lane 1 is settled
+  (no switch target), clones, re-checks and writes `fleet/lanes/laneN/seed.json`. The lane's first client start waits
+  ("stored login X held by lane1") until lane 1 has left X.
+- **Unit:** `bash ~/ce_clashllm/clashllm/systemd/install-fleet-lane.sh N` renders `clashllm-fleet-laneN.service` from the
+  lane-2 unit (CLASHLLM_LANE=laneN, ANDROID_ADB_SERVER_PORT=5036+N, CLASHLLM_PLANNER_PROCS=1); not enabled (memguard
+  restore and hand starts use `systemctl --user start`).
+- **Accounts:** `~/clashllm-venv/bin/python -m clashllm.fleet.lanes rebalance lane1 lane2 lane3 lane4 lane5` deals the
+  urgency order (scheduler.urgency) round-robin over the lanes and writes lanes 2-5's `ENABLED` (old list kept as
+  `ENABLED.bak-MMDD-HHMM`); lane 1 keeps "all not held", so the accounts of a shed lane are still played. Holds
+  (`lanes show`) keep every account on one lane at a time. A secondary `ENABLED` may also be `*` (every account).
+- **wd2-watchdog** now runs from `~/ce_fleetlanes5` (drop-in `wd2-watchdog.service.d/lane2.conf`): binder lines are
+  attributed per lane (`lane3`...), lane lines never count for the lane-1 burst rule, and **only a lane that started
+  < 300 s ago is a suspect**: a lane-1 trip (or a lane's own system_server change outside its window) stops the
+  suspects, newest first, with `/var/lib/wdlaneN/start.blocked` (wd2.py start refuses) + `daemon.STOP` + unit stop.
+  Steady lanes are left alone: before this, lane 2 was stopped on every lane-1 self-heal (06:56, 10:08, 13:55, 14:18
+  today; game crash -> recover_game x3 -> Waydroid restart). Clear a block after looking:
+  `sudo rm /var/lib/wdlaneN/start.blocked; rm ~/clashllm-data/fleet/lanes/laneN/daemon.STOP; systemctl --user start clashllm-fleet-laneN`.
+
+**Found and fixed on the way: secondary lanes played on lane 1's screen (since lane 2 went live 11-30).** At 14:34 lane 3
+switched its own client to nemo5 (adb screencap of 192.168.243.112 showed Nemo5), but every observation of its session
+was lane 1's screen (BarRacuda1; `accounts/nemo5/shots/1796157493.jpg`): `Daemon.env` built `LocalEnv(account)`, i.e.
+`Device(acct.serial)` = lane 1, so lanes 2/3 screenshotted and sent input to lane 1, caught only by the wrong-account
+guard (lane 2: 138 "refused: logged in as ..." today; its 15-17 slots/h were mostly hollow, and its exempt actions'
+taps landed on lane 1). Lanes 2 and 3 were stopped 14:40-14:54; the r15 agent's fix (FleetAccount.serial lane-aware,
+Daemon.env gets the daemon's device; main 0c29786d) went live 14:52 as lanefix-live. After it: 0 wrong-account
+refusals, and `ps` -> cgroup shows each lane unit's adb talking only to its own serial.
+
+**Bring-up (staged, 20 min each; monitor `lanes5-mon`, 10 s samples in `~/lanes5_1201/mon.jsonl`):** lane 3 container
+14:33:27 (daemon on lane 1's screen until 14:40, then stopped; Android left up; daemon again 14:54 on the fix), lane 4
+15:02:08, lane 5 15:24:47 (each first client start waited a few minutes for lane 1 to leave the seed login). Over
+14:29-15:45: **system_server unchanged on every lane** (lane 1 5982, lane 2 49569, lane 3 191344, lane 4 500067, lane 5
+649606), no watchdog trip, no memguard LANE/SHED line; kernel binder_linux lines: 14 in 76 min, each lane's own
+bring-up (1 each) plus two "undelivered transaction, process died" app-restart groups (14:43, 15:34, 3-6 lines);
+iGPU busy (card1 gpu_busy_percent) 8-17 % with 2 lanes -> mean 21.6 %, p95 26, max 30 % with 5; VRAM 3.4 -> 8.6 GB
+max of 16; MemAvailable min 51.4 GB, median 64.7 GB with five lanes and the clashjobs load.
+
+**Memory per lane (15:26-15:45, MB, median / max):** containers lane1 1882/2432, lane2 1538/1632, lane3 2240/2358,
+lane4 1918/2024, lane5 1819/2079; daemons lane1 1342/7401 (planner search), lane2 1759/2610, lane3 652/1351,
+lane4 466/1335, lane5 367/1102. So ~2.0 GB container + 0.5-1.8 GB daemon per secondary lane.
+
+**Accounts:** `rebalance lane1..lane5` at 15:22 = 10 per lane by urgency deal (lanes/laneN/ENABLED; lane 1's 10 are
+implicit). Throughput, `python -m clashllm.fleet.utilisation` + `~/lanes5_1201/vph.py` (slot_done per lane from
+picks.jsonl) + verified switches from the journals:
+
+| | before (13:16-14:16, lanes 1+2, lane 2 hollow) | after (15:25-15:46, 5 lanes, 21 min) |
+|---|---|---|
+| verified account switches | 20/h (lane1 8, lane2 12) | ~31/h (lane1 1, lane2 3, lane3 3, lane4 2, lane5 2 in 21 min) |
+| slots/h (utilisation) | 26.0 (1 h at 14:16) | 54.5 (0.33 h at 15:45); 40.0 over the mixed last hour |
+| builders busy | 14.7 % (1 h at 14:16) | 33.4 % (0.33 h); 27.3 % over the mixed last hour |
+
+The "after" window is short and overlaps other agents' farm changes (long farm visits: lane 1 did one switch in 21 min),
+so take it as direction, not a measured gain; re-read `utilisation --hours 6` once all five lanes have run a few hours.
+Files: `~/lanes5_1201/util_before_1416.txt`, `util_after_1546.txt`.
+
+**Undo:**
+```
+# one lane (N = 3..5), keep its data:
+touch ~/clashllm-data/fleet/lanes/laneN/daemon.STOP; systemctl --user stop clashllm-fleet-laneN
+sudo /usr/local/sbin/wdlane --instance laneN stop
+# remove it for good:
+rm ~/.config/systemd/user/clashllm-fleet-laneN.service; systemctl --user daemon-reload
+sudo /usr/local/sbin/wdlane --instance laneN remove; sudo rm -rf /var/lib/wdlaneN ~/.local/share/wdlaneN
+~/clashllm-venv/bin/python -m clashllm.fleet.lanes release laneN; git -C ~/ce_clashllm worktree remove --force ~/ce_clashllm_laneN
+# back to 2 lanes' accounts: restore lanes/lane2/ENABLED from ENABLED.bak-1201-1428 (5 canaries) or rebalance lane1 lane2
+# infra back to the lane-2-only state:
+sudo cp /usr/local/sbin/wdlane.bak-1201-lanes5 /usr/local/sbin/wdlane
+sudo cp /usr/local/sbin/as2-memguard.bak-1201-lanes5 /usr/local/sbin/as2-memguard
+sudo cp /etc/ai-server-2/memguard.json.bak-1201-lanes5 /etc/ai-server-2/memguard.json && sudo systemctl restart as2-memguard
+sudo cp ~/lanes5_1201/wd2-watchdog-lane2.conf.bak /etc/systemd/system/wd2-watchdog.service.d/lane2.conf
+sudo systemctl daemon-reload && sudo systemctl restart wd2-watchdog
+# monitor used for the bring-up (root transient unit): sudo systemctl stop lanes5-mon   (log ~/lanes5_1201/mon.jsonl)
+```
