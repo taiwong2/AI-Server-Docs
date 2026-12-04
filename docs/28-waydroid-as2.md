@@ -592,3 +592,46 @@ sudo cp ~/lanes5_1201/wd2-watchdog-lane2.conf.bak /etc/systemd/system/wd2-watchd
 sudo systemctl daemon-reload && sudo systemctl restart wd2-watchdog
 # monitor used for the bring-up (root transient unit): sudo systemctl stop lanes5-mon   (log ~/lanes5_1201/mon.jsonl)
 ```
+
+## Fleet lanes 9-10 (2026-12-04 07:04-08:38 CST)
+
+User 12-04 ~06:30 CST: scale the fleet from 8 to 10 lanes. Lanes 6-8 went up 12-02/03 (lane 8 first hit a full root fs
+and a memguard shed at 00:58 after four lanes were restarted at once, then came up later); lanes 9-10 waited on that,
+their dirs were only created. No code change was needed: `wdlane` (wd2.py `LANE_MAX = 10`), `lanes.MAX_LANE = 10` and the
+watchdog (from `~/ce_fleetlanes10`) already covered 10 lanes. **The live checkout's `install-fleet-lane.sh` still only
+accepts 3..5** (main e85360f0 is not on the r18-live line), so render lane units from `~/ce_fleetlanes10`, as for 6-10.
+
+| lane | LXC / bridge | adb | adb server | seed | container up | first switch |
+|---|---|---|---|---|---|---|
+| 9 | `wdlane9` 192.168.249.112 | 192.168.249.112:5555 | 5045 | nemo17 | 07:05 | 07:36 (waited for lane 3 to leave nemo17, then "nothing due") |
+| 10 | `wdlane10` 192.168.250.112 | 192.168.250.112:5555 | 5046 | nemo9 | 08:04 | 08:07 |
+
+Steps per lane: `/etc/ai-server-2/memguard.json` lanes lane9 26/22/32, lane10 28/24/34 GB + cg_caps 4G/5G (backup
+`memguard.json.bak-1204-lanes910`, `systemctl restart as2-memguard`); `~/lanes5_1201/clone_lane.sh N`;
+`sudo wdlane --instance laneN start` (19.32.4, boot_completed in < 60 s); `bash ~/ce_fleetlanes10/clashllm/systemd/install-fleet-lane.sh N`;
+`lanes rebalance lane1 .. laneN` (10 lanes = 5 accounts each); `systemctl --user start clashllm-fleet-laneN`.
+Monitor: root transient unit `lanes10-mon` -> `~/lanes10_1204/mon.jsonl` (lanes 1-10); `chk.py START` / `m.py START END`
+there summarise it and picks.jsonl.
+
+**Evidence (07:36-08:38):** system_server unchanged on all ten lanes, no watchdog trip, no memguard LANE/SHED line, no
+start.blocked; binder_linux lines only each lane's own boot plus the usual "process died" groups. MemAvailable min 57.9 GB
+(median 73.6), load 15-19 on 32 threads, CPU PSI some avg300 3.6. iGPU VRAM 13.4 GB (8 lanes) -> 14.7 GB (10) of the 16 GB
+carve-out: the game takes ~1.4 GB and surfaceflinger ~0.12 GB per lane, so this is the next limit for lanes > 10.
+Per new lane: container 1.7-2.5 GB, daemon 0.1-0.5 GB median (peaks 4.5 GB in planner search). Lanes 9 and 10 did real
+slots: switches, opening/collect, builder starts, research; one lane-9 farm top-off on nemo1 failed on "not enough elixir"
+to train (account state, same failure on other lanes before), no farm attack done on 9/10 in the window.
+
+| | 8 lanes 05:04-07:04 / 06:04-07:04 | 10 lanes 08:07-08:38 |
+|---|---|---|
+| slots/h (picks slot_done) | 103.5 / 113.0 | 96.6 (9+10 lanes 07:36-08:38: 104.4) |
+| verified switches/h | 97.5 / 105.0 | 79.2 |
+| switch fails | 1.0 % / 0.9 % | 0 (lane 7: 2 "no village" device faults 07:4x, pre-existing kind) |
+| builder wake lateness p90 / mean / > 10 min (fleetrate) | 591 s / 189 s / 10 % (2 h) | 106 s / 36 s / 2 % (0.55 h) |
+| builder-busy (utilisation 1 h) | 79.3 % | 84.4 % |
+
+The fleet is demand-bound at 50 accounts: lanes 9/10 spent most of the window in "wait: nothing due" (4.4 lane-h busy per
+hour over 10 lanes), so slots/h did not rise; the gain is lateness (builders are visited sooner). Short window with two
+fleet-utilisation RELOADs (08:16 3e9bdf3c) in it: re-read `utilisation --hours 6` later.
+**Undo one lane (N = 9, 10):** `touch ~/clashllm-data/fleet/lanes/laneN/daemon.STOP; systemctl --user stop clashllm-fleet-laneN;
+sudo /usr/local/sbin/wdlane --instance laneN stop; ~/clashllm-venv/bin/python -m clashllm.fleet.lanes rebalance lane1 .. lane(N-1)`
+(then `rm ~/clashllm-data/fleet/lanes/laneN/daemon.STOP` before a restart). Stop the monitor: `sudo systemctl stop lanes10-mon`.
