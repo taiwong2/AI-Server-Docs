@@ -160,6 +160,8 @@ AS1 now serves one LLM again, through Strata's own engine (https://github.com/Ni
 | Service | `strata.service` (static: NOT started at boot; `strata-proxy` starts it on a request). ExecStart = `ClashEngineering/ops/aiserver/as1-linux/gpurun.sh --gpu 0,1 --wait-min 0 -- ~/.local/bin/strata-service-run.sh` (`--host 127.0.0.1 --port 8081`), so while loaded it holds the flock leases of both cards; `Restart=on-failure` except exit 3 (cards leased). Load 21-22 s |
 
 ### On demand (since 2026-11-22)
+**Update 2026-12-08:** the endpoint is now persistent and takes the GPUs from any holder, idle unload 10 min (not 30), a restart drains: see [docs/32-as1-qwen4-endpoint.md](32-as1-qwen4-endpoint.md); the rest of this section still describes the mechanics.
+
 
 Strata is loaded only while used, so both 3090s are free for training otherwise. Source and runbook: ClashEngineering
 `ops/aiserver/as1-linux/strata/` and `ops/aiserver/as1-linux/LINUX.md` ("Strata on demand").

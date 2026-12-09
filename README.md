@@ -56,6 +56,7 @@ attacker arms on its iGPU when the 3090s are taken (LLM mode still takes precede
 | Run the official Clash client headless on AI Server 2 (Waydroid) for coaching / remote play; start, stop, remove | [Waydroid on AS2](docs/28-waydroid-as2.md) |
 | Get a password/token for an agent from the user's Bitwarden vault (headless `bw` on AI Server 1); add a new credential | [Bitwarden vault](docs/29-bitwarden.md) |
 | Drive coding agents from the iPhone (Paseo app), let the local OpenCode/Strata agent start and talk to other agents; start/stop/update/pair | [Paseo on AS1](docs/30-paseo-as1.md) |
+| Use the local Qwen4 model from anywhere (persistent endpoint on AI Server 1: loads on a request, preempts any GPU job, unloads after 10 idle min and restarts them; `strata-mode`, `gpu-preempt`, Claude Code `claude-qwen`) | [AS1 Qwen4 endpoint](docs/32-as1-qwen4-endpoint.md) |
 | What `dsh` does (AI Server 2 default backend, LLM mode, idle unload), routing, troubleshooting | [DeepSeek Harness setup](docs/10-dsh-setup.md) |
 | Write a story, poem or lyrics with Gemma 4 | [Creative writing](docs/11-creative-writing.md) |
 | Use the Flash-Next LLM on AI Server 2 (Strix Halo, gufo; the dsh default), or turn it on/off (`llm-mode`) | [AI Server 2 (Strix Halo) LLM](docs/17-ai-server-2-llm.md) |
