@@ -7,7 +7,7 @@ be started by hand: the first request loads the model, whatever was using the GP
 | | |
 |---|---|
 | Endpoint | `http://100.70.25.10:8080` (AI Server 1, Tailscale only). Started at boot (`strata-proxy.service`, enabled, `Restart=always`) |
-| Model | Qwen4-35B Q8_0 through Strata (`~/.config/strata/backend` = `strata-q8`), 1M context, images in |
+| Model | Qwen4-35B Q8_0 through Strata (`~/.config/strata/backend` = `strata-q8`; engine strata-q4-lite 0.1.77, Control 0.1.78), 1M context, images in (see Pictures) |
 | OpenAI API | `POST /v1/chat/completions`, `GET /v1/models` |
 | Anthropic API | `POST /v1/messages` (Claude Code, the Anthropic SDKs) |
 | Health | `GET /health` (also `/api/health`): never wakes the model. Down: `{"status":"ok","loaded":false,"ondemand":true,...}` |
@@ -62,6 +62,23 @@ A stream that is still running is an open connection and is never cut. A hold ke
 
 War-plan note: `PREEMPT=0` in a `war-plan-*` unit does not make it immune. It only means the plan does not stop other
 jobs itself and waits for a free card; the unit is still registered and is preempted like the others.
+
+## Pictures (since 2026-12-08 23:15 CST)
+
+Both APIs take images: Anthropic `{"type":"image","source":{"type":"base64","media_type":"image/png","data":...}}` and
+OpenAI `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`. Strata's `/health` says
+`"images": true`. The picture reader (strata-vision + `~/qwen4/strata/q8unc/mmproj-BF16.gguf`) runs inside the engine;
+text speed did not drop (decode 179 t/s, it was 141 before the update because the old engine also lacked the MTP draft layer).
+
+Until 12-08 the endpoint answered 400 `this engine was started without --vision`: engine 0.1.74 had no picture reading and
+Control dropped the flag. Strata 0.1.75+ reads pictures on NVIDIA; `strata update` installed 0.1.77. After any future
+`strata update`, repoint `cwd` and the vision `exe` in `~/qwen4/strata/strata-q8*.json` to the new Control/engine folders
+(details: ClashEngineering `ops/llm/qwen4/README.md`, section 2026-12-08). `strata update` refuses while Strata serves:
+stop the proxy (`sudo systemctl stop strata-proxy`), `gpu-preempt preempt --any --by strata-update`, update, start the proxy.
+
+Checked 12-08: a test PNG (red square, yellow disc, blue square) was described correctly via both APIs (0.5-1 s), and
+`claude -p --model qwen4` on the Mac read a 1920x1080 PNG with its Read tool. An image sent while a text answer streams waits
+its turn (1 request slot) and is answered.
 
 ## Claude Code on the endpoint
 
